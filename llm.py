@@ -385,6 +385,47 @@ def _preview(text: str, limit: int = 300) -> str:
     return snippet if len(snippet) <= limit else snippet[:limit] + "...(truncated)"
 
 
+def ensure_json_object(
+    content: str,
+    *,
+    model: str | None = None,
+    expected_keys: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Parse and validate raw LLM text as a JSON object.
+
+    Shared by ``chat_json`` (raw SDK path) and the LangChain LCEL analyzers, so
+    both surface identical errors: empty content, output that cannot be parsed as
+    JSON, a JSON value that is not an object, or an object missing any of the
+    ``expected_keys``. The original text is preserved on the exception.
+    """
+    content = (content or "").strip()
+    if not content:
+        raise LlmResponseError("LLM 返回空内容", raw_text="", model=model)
+
+    parsed = parse_llm_json(content)
+    failure_keys = {"raw_text", "raw_value"}
+    if parsed.keys() & failure_keys:
+        reason = "LLM 响应不是 JSON 对象" if "raw_value" in parsed else "LLM 响应无法解析为 JSON"
+        raise LlmResponseError(
+            f"{reason}: {_preview(content)}",
+            raw_text=content,
+            model=model,
+        )
+
+    if expected_keys:
+        missing = [key for key in expected_keys if key not in parsed]
+        if missing:
+            raise LlmResponseError(
+                f"LLM 响应缺少必需字段 {missing}: {_preview(content)}",
+                raw_text=content,
+                model=model,
+                expected_keys=expected_keys,
+                missing_keys=missing,
+            )
+
+    return parsed
+
+
 def chat_json(
     messages: Sequence[Message],
     *,
@@ -401,33 +442,8 @@ def chat_json(
     """
     completion = chat_completion(messages, model=model, **kwargs)
     used_model = getattr(completion, "model", None) or model
-    content = (completion.choices[0].message.content or "").strip()
-
-    if not content:
-        raise LlmResponseError("LLM 返回空内容", raw_text="", model=used_model)
-
-    parsed = parse_llm_json(content)
-    failure_keys = {"raw_text", "raw_value"}
-    if parsed.keys() & failure_keys:
-        reason = "LLM 响应不是 JSON 对象" if "raw_value" in parsed else "LLM 响应无法解析为 JSON"
-        raise LlmResponseError(
-            f"{reason}: {_preview(content)}",
-            raw_text=content,
-            model=used_model,
-        )
-
-    if expected_keys:
-        missing = [key for key in expected_keys if key not in parsed]
-        if missing:
-            raise LlmResponseError(
-                f"LLM 响应缺少必需字段 {missing}: {_preview(content)}",
-                raw_text=content,
-                model=used_model,
-                expected_keys=expected_keys,
-                missing_keys=missing,
-            )
-
-    return parsed
+    content = completion.choices[0].message.content or ""
+    return ensure_json_object(content, model=used_model, expected_keys=expected_keys)
 
 
 def _strip_code_fence(text: str) -> str:
